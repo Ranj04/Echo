@@ -10,51 +10,7 @@ alter table public.echo_sessions
 create index if not exists echo_sessions_report_gin_idx
   on public.echo_sessions using gin (report);
 
-alter table storage.objects enable row level security;
-
-drop policy if exists echo_runs_owner_select on storage.objects;
-create policy echo_runs_owner_select
-  on storage.objects
-  for select
-  to authenticated
-  using (
-    bucket = 'echo-runs'
-    and uploaded_by = (select auth.jwt() ->> 'sub')
-  );
-
-drop policy if exists echo_runs_owner_insert on storage.objects;
-create policy echo_runs_owner_insert
-  on storage.objects
-  for insert
-  to authenticated
-  with check (
-    bucket = 'echo-runs'
-    and uploaded_by = (select auth.jwt() ->> 'sub')
-  );
-
-drop policy if exists echo_runs_owner_update on storage.objects;
-create policy echo_runs_owner_update
-  on storage.objects
-  for update
-  to authenticated
-  using (
-    bucket = 'echo-runs'
-    and uploaded_by = (select auth.jwt() ->> 'sub')
-  )
-  with check (
-    bucket = 'echo-runs'
-    and uploaded_by = (select auth.jwt() ->> 'sub')
-  );
-
-drop policy if exists echo_runs_owner_delete on storage.objects;
-create policy echo_runs_owner_delete
-  on storage.objects
-  for delete
-  to authenticated
-  using (
-    bucket = 'echo-runs'
-    and uploaded_by = (select auth.jwt() ->> 'sub')
-  );
-
-grant usage on schema storage to authenticated;
-grant select, insert, update, delete on storage.objects to authenticated;
+-- Storage policies for the echo-runs bucket live in
+-- 20261214000000_fix-echo-runs-storage-policies.sql. The versions that used to be
+-- here referenced `bucket` / `uploaded_by`, which don't exist on Supabase's
+-- storage.objects (it has `bucket_id` / `owner_id`), so they failed to apply.
