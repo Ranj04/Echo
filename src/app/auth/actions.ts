@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 
 import { getServerSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
+import { safeNextPath } from "@/lib/http/safe-next-path";
 
 export interface AuthActionState {
   message?: string;
@@ -82,10 +83,4 @@ export async function signOut() {
     await supabase.auth.signOut();
   }
   redirect("/");
-}
-
-function safeNextPath(nextPath?: string) {
-  return nextPath?.startsWith("/") && !nextPath.startsWith("//")
-    ? nextPath
-    : "/capture";
 }
