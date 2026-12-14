@@ -5,6 +5,7 @@
 // mock contract with cited drills. Signed-in users can save a run to Supabase.
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Check, Cloud, HardDrive, LoaderCircle } from "lucide-react";
 
 import { RankedReport } from "@/components/results/ranked-report";
@@ -62,6 +63,7 @@ async function loadReport(): Promise<State> {
 }
 
 export function ReportClient() {
+  const router = useRouter();
   const [state, setState] = useState<State>({ phase: "loading" });
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string>();
@@ -87,7 +89,7 @@ export function ReportClient() {
       setState(await loadReport()); // reload from account-backed persistence
     } catch (caught) {
       if (caught instanceof Error && caught.message === "AUTH_REQUIRED") {
-        window.location.href = "/auth?next=/report";
+        router.push("/auth?next=/report");
         return;
       }
       setSaveError(caught instanceof Error ? caught.message : "Could not save.");
