@@ -159,8 +159,15 @@ export async function saveCompleteSessionAction(
   );
 }
 
-async function freshSignedUrl(key: string | null | undefined) {
-  if (!key) return null;
+/** Artifact keys are `${userId}/${runId}/...`; only sign keys under the
+ *  session owner's prefix, so a row can't point the service role at another
+ *  user's private objects. */
+function ownsArtifactKey(key: string, userId: string): boolean {
+  return key.startsWith(`${userId}/`) && !key.split("/").includes("..");
+}
+
+async function freshSignedUrl(key: string | null | undefined, userId: string) {
+  if (!key || !ownsArtifactKey(key, userId)) return null;
   try {
     return await signedUrlForKey(key);
   } catch {
@@ -171,13 +178,13 @@ async function freshSignedUrl(key: string | null | undefined) {
 async function refreshArtifactUrls(session: EchoSession): Promise<EchoSession> {
   const [clipUrl, keypointsUrl, reportUrl] = await Promise.all([
     session.clip_key
-      ? freshSignedUrl(session.clip_key)
+      ? freshSignedUrl(session.clip_key, session.user_id)
       : Promise.resolve(session.clip_url ?? null),
     session.keypoints_key
-      ? freshSignedUrl(session.keypoints_key)
+      ? freshSignedUrl(session.keypoints_key, session.user_id)
       : Promise.resolve(session.keypoints_url ?? null),
     session.report_key
-      ? freshSignedUrl(session.report_key)
+      ? freshSignedUrl(session.report_key, session.user_id)
       : Promise.resolve(session.report_url ?? null),
   ]);
 
