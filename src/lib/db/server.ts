@@ -25,7 +25,9 @@ import {
   type RunArtifacts,
 } from "./types";
 
-const MAX_SAVED_CLIP_BYTES = 50 * 1024 * 1024;
+// Server Actions accept at most 8 MB (next.config.ts bodySizeLimit), and the
+// form also carries the analysis JSON, so keep the clip comfortably below that.
+const MAX_SAVED_CLIP_BYTES = 7_000_000;
 
 const ComputeMetaSchema = z
   .object({
