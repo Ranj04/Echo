@@ -19,6 +19,8 @@ import {
   type ShotCapture,
 } from "@/lib/contracts";
 import { poseClipOnGpu } from "@/lib/flash/client";
+import { checkRateLimit } from "@/lib/db/supabase-admin";
+import { clientIpFromHeaders } from "@/lib/http/client-ip";
 import { parseSport, type SportId } from "@/lib/sports";
 import {
   captureError,
@@ -79,7 +81,7 @@ export async function POST(request: Request) {
   const startedAt = Date.now();
 
   const response = await withRequestContext(requestId, "/api/analyze", () =>
-    handle(request),
+    handle(request, requestId),
   );
 
   recordTiming("/api/analyze", Date.now() - startedAt, response.ok);
@@ -87,8 +89,30 @@ export async function POST(request: Request) {
   return response;
 }
 
-async function handle(request: Request): Promise<Response> {
+async function handle(request: Request, requestId: string): Promise<Response> {
   const startedAt = Date.now();
+  const clientIp = clientIpFromHeaders(request.headers);
+  const [clientAllowed, globalAllowed] = await Promise.all([
+    checkRateLimit(`analyze:ip:${clientIp}`, 10, 60),
+    checkRateLimit("analyze:global", 120, 60),
+  ]);
+  if (!clientAllowed || !globalAllowed) {
+    log("warn", "analyze.rate_limited", {
+      clientIp,
+      bucket: clientAllowed ? "global" : "client",
+    });
+    return Response.json(
+      { error: "Too many analysis requests. Try again shortly.", requestId },
+      { status: 429, headers: { "Retry-After": "60" } },
+    );
+  }
+
+  let parsedRequest: {
+    fallbackCapture: ShotCapture;
+    clip: FormDataEntryValue | null;
+    sport: SportId;
+    source: CaptureSource;
+  };
   try {
     const form = await request.formData();
     const fallbackCapture = ShotCaptureSchema.parse(
@@ -101,18 +125,31 @@ async function handle(request: Request): Promise<Response> {
     const source: CaptureSource =
       form.get("source") === "upload" ? "upload" : "camera";
 
+    parsedRequest = { fallbackCapture, clip, sport, source };
+  } catch (caught) {
+    captureError("analyze.invalid_request", caught, {
+      durationMs: Date.now() - startedAt,
+    });
+    return Response.json(
+      { error: "Invalid analysis request.", requestId },
+      { status: 400 },
+    );
+  }
+
+  const { fallbackCapture, clip, sport, source } = parsedRequest;
+  try {
     if (clip instanceof Blob && clip.size > 0) {
       if (clip.size > MAX_CLIP_BYTES) {
         log("warn", "analyze.rejected", { reason: "clip_too_large", bytes: clip.size });
         return Response.json(
-          { error: `Clip too large (${(clip.size / 1e6).toFixed(1)}MB, max 10MB)` },
+          { error: "Clip exceeds the 10 MB limit.", requestId },
           { status: 413 },
         );
       }
       if (clip.type && !clip.type.startsWith(CLIP_TYPE_PREFIX)) {
         log("warn", "analyze.rejected", { reason: "bad_clip_type", clipType: clip.type });
         return Response.json(
-          { error: `Unsupported clip type: ${clip.type}` },
+          { error: "Unsupported clip type.", requestId },
           { status: 415 },
         );
       }
@@ -132,8 +169,7 @@ async function handle(request: Request): Promise<Response> {
         modelLoadMs = gpu.modelLoadMs;
         compute = "flash-gpu";
       } catch (caught) {
-        warning =
-          caught instanceof Error ? caught.message : "GPU pose request failed";
+        warning = "GPU pose unavailable; browser capture used.";
         // Degraded, not failed — the browser keypoints still produce a result,
         // but the GPU miss must be visible, not silent.
         captureError("analyze.gpu_pose_failed", caught, { clipBytes: clip.size });
@@ -167,15 +203,13 @@ async function handle(request: Request): Promise<Response> {
       gpuMs,
       modelLoadMs,
       warning,
+      requestId,
     });
   } catch (caught) {
     captureError("analyze.failed", caught, { durationMs: Date.now() - startedAt });
     return Response.json(
-      {
-        error:
-          caught instanceof Error ? caught.message : "Could not analyze clip",
-      },
-      { status: 400 },
+      { error: "Could not analyze clip.", requestId },
+      { status: 500 },
     );
   }
 }
