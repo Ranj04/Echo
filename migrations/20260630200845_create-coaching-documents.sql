@@ -24,9 +24,22 @@ create index coaching_documents_embedding_hnsw_idx
   on public.coaching_documents
   using hnsw (embedding vector_cosine_ops);
 
+-- Local trigger function (the original pointed at `system.update_updated_at()`,
+-- which doesn't exist on Supabase).
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
 create trigger coaching_documents_set_updated_at
   before update on public.coaching_documents
-  for each row execute function system.update_updated_at();
+  for each row execute function public.set_updated_at();
 
 alter table public.coaching_documents enable row level security;
 
