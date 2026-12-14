@@ -52,7 +52,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the component-to-layer ma
 
 ## Run it locally
 
-You'll need Node 18+, Python 3.10–3.13 for Flash, and a webcam.
+You'll need Node 20.9+ (Next.js 16's minimum), Python 3.10–3.13 for Flash, and a webcam.
 
 ```bash
 npm install
@@ -71,42 +71,35 @@ Open `http://localhost:3000` and allow camera access.
 
 ### Environment variables
 
-```bash
-# Supabase (auth + Postgres + storage)
-NEXT_PUBLIC_SUPABASE_URL=
-NEXT_PUBLIC_SUPABASE_ANON_KEY=
-SUPABASE_SERVICE_ROLE_KEY=          # server-side inserts/uploads only
+`.env.local.example` lists every variable with a comment; copy it to `.env.local`. The main groups:
 
-# Nebius (coaching note)
-NEBIUS_API_KEY=
-NEBIUS_BASE_URL=https://api.tokenfactory.nebius.com/v1/
-
-# RunPod Flash
-RUNPOD_API_KEY=
-RUNPOD_FLASH_BASE_URL=            # deployed Flash base, or http://127.0.0.1:8888 for flash dev
-
-# Bright Data + embeddings (Flash workers)
-BRIGHTDATA_API_TOKEN=
-OPENROUTER_API_KEY=
-```
+- **Supabase:** `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (server-only), and `SUPABASE_URL` (same value, read by the Flash workers).
+- **Nebius (coaching note):** `NEBIUS_API_KEY`, `NEBIUS_BASE_URL`, optional `NEBIUS_MODEL`.
+- **RunPod Flash:** `RUNPOD_API_KEY`, `RUNPOD_FLASH_BASE_URL` (or the absolute `RUNPOD_POSE_ENDPOINT_URL`, `RUNPOD_RAG_ENDPOINT_URL`, `RUNPOD_RANK_ENDPOINT_URL`), and `FLASH_SHARED_SECRET` (same value in the Next server env and the `flash deploy` env; generate with `openssl rand -hex 32`).
+- **Batch report:** `BATCH_CLIP_URL` + `BATCH_CLIP_COUNT`, or a comma-separated `BATCH_CLIP_URLS`.
+- **Flash workers (ingest + RAG):** `BRIGHTDATA_API_TOKEN`, `OPENROUTER_API_KEY`.
+- **Auth redirects:** `NEXT_PUBLIC_APP_URL` (defaults to `http://localhost:3000`).
 
 The app runs without keys — it falls back to local-demo storage and curated coaching content.
 
 ### Database migrations
 
-SQL migrations live in `migrations/`. Apply them to your Supabase project (SQL editor or `supabase db push`):
+SQL migrations live in `migrations/` (plus the base table in `src/lib/db/migrations/`). Apply them in this order to your Supabase project (SQL editor, or `supabase db query --remote -f <file>`):
 
-1. `20260630200845_create-coaching-documents.sql` — pgvector corpus table + `match_coaching_documents` RPC
-2. `20260630205449_add-run-artifacts.sql` — artifact columns on `echo_sessions` + storage policies
-3. `20260630221400_rename-ghost-to-echo.sql` — legacy rename (skip if starting fresh with `001_echo_sessions.sql`)
-4. `src/lib/db/migrations/001_echo_sessions.sql` — base `echo_sessions` table + RLS
+1. `src/lib/db/migrations/001_echo_sessions.sql` — base `echo_sessions` table + RLS
+2. `migrations/20260630200845_create-coaching-documents.sql` — pgvector corpus table + `match_coaching_documents` RPC
+3. `migrations/20260630205449_add-run-artifacts.sql` — artifact columns on `echo_sessions`
+4. `migrations/20260630221400_rename-ghost-to-echo.sql` — legacy rename from `ghost_sessions`; skip it on a fresh project
+5. `migrations/20260630230000_add-rate-limits.sql` — `rate_limits` table + `check_rate_limit` RPC
+6. `migrations/20261214000000_fix-echo-runs-storage-policies.sql` — owner-scoped policies for the `echo-runs` bucket
+7. `migrations/20261214000100_lock-down-check-rate-limit.sql` — limits `check_rate_limit` to the service role
 
 Create a private Storage bucket named `echo-runs` for clip/keypoint uploads.
 
 ## Deploy
 
 - **Frontend:** Vercel (`echo-form-coach.vercel.app`). Set all env vars above; `RUNPOD_FLASH_BASE_URL` must point at deployed Flash endpoints in production.
-- **Compute:** `flash deploy` from the repo root ships GPU/CPU workers to RunPod.
+- **Compute:** `flash deploy` from the repo root ships GPU/CPU workers to RunPod. Export the worker env vars (Supabase, OpenRouter, Bright Data, `FLASH_SHARED_SECRET`) in the shell first: the endpoints read them at deploy time. The pose and RAG workers scale to zero when idle, so the first request after a quiet spell waits for a cold start.
 
 ## What's honest about this
 
