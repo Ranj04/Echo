@@ -28,6 +28,10 @@ from scoring import reference_metrics, score_rep  # noqa: E402
 POSE_ROUTE = "/flash/pose_endpoint/runsync"
 
 
+def _worker_environment() -> dict[str, str]:
+    return {"FLASH_SHARED_SECRET": os.environ.get("FLASH_SHARED_SECRET", "")}
+
+
 def _post_json(url: str, payload: dict, timeout: int = 600) -> dict:
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(),
@@ -222,6 +226,7 @@ try:
         workers=(0, 2),
         max_concurrency=4,
         dependencies=[],
+        env=_worker_environment(),
         execution_timeout_ms=600_000,
     )
 
@@ -229,11 +234,26 @@ try:
     async def rank_batch(request: dict) -> dict:
         """Fan-out N clips to the GPU pose endpoint and return the SHARED CONTRACT."""
         import asyncio
+        import hmac
         import json
         import os
         import sys
         import time
         import urllib.request
+
+        expected_secret = os.environ.get("FLASH_SHARED_SECRET", "")
+        running_on_runpod = bool(
+            os.environ.get("RUNPOD_ENDPOINT_ID") or os.environ.get("RUNPOD_POD_ID")
+        )
+        supplied_secret = str(request.get("auth", ""))
+        if (
+            (not expected_secret and running_on_runpod)
+            or (
+                expected_secret
+                and not hmac.compare_digest(supplied_secret, expected_secret)
+            )
+        ):
+            return {"error": "UNAUTHORIZED", "status": 401}
 
         try:
             flash_dir = os.path.dirname(os.path.abspath(__file__))

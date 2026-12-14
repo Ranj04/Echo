@@ -72,6 +72,7 @@ async def cited_drill(request: dict) -> dict:
 
     # Flash dev ships only this body to the worker. Keep imports, constants, and
     # helper functions inside the route.
+    import hmac
     import json
     import os
     import re
@@ -80,6 +81,25 @@ async def cited_drill(request: dict) -> dict:
     import httpx
     from brightdata import BrightDataClient
     from openai import AsyncOpenAI
+
+    # Phase 2 (security): a load-balanced endpoint is directly reachable, unlike the
+    # queue-based pose endpoint (gated by RunPod's platform Bearer auth). Require a
+    # shared secret in the request body. Deployed RunPod workers fail closed if the
+    # secret is absent; local flash dev remains usable without one. compare_digest
+    # avoids leaking partial matches through timing.
+    expected_secret = os.environ.get("FLASH_SHARED_SECRET", "")
+    running_on_runpod = bool(
+        os.environ.get("RUNPOD_ENDPOINT_ID") or os.environ.get("RUNPOD_POD_ID")
+    )
+    supplied_secret = str(request.get("auth", ""))
+    if (
+        (not expected_secret and running_on_runpod)
+        or (
+            expected_secret
+            and not hmac.compare_digest(supplied_secret, expected_secret)
+        )
+    ):
+        return {"error": "UNAUTHORIZED", "status": 401}
 
     required = (
         "BRIGHTDATA_API_TOKEN",
@@ -90,19 +110,6 @@ async def cited_drill(request: dict) -> dict:
     missing = [name for name in required if not os.environ.get(name)]
     if missing:
         raise RuntimeError(f"Missing worker environment: {', '.join(missing)}")
-
-    # Phase 2 (security): a load-balanced endpoint is directly reachable, unlike the
-    # queue-based pose endpoint (gated by RunPod's platform Bearer auth). Require a
-    # shared secret in the request body. Enforced only when FLASH_SHARED_SECRET is set
-    # on the worker (fail-open when unset keeps local dev working); the Next server
-    # sends the matching secret. Uses hmac.compare_digest to avoid timing leaks.
-    import hmac
-
-    expected_secret = os.environ.get("FLASH_SHARED_SECRET", "")
-    if expected_secret and not hmac.compare_digest(
-        str(request.get("auth", "")), expected_secret
-    ):
-        raise RuntimeError("UNAUTHORIZED")
 
     flaw_label = str(request.get("flaw_label", "")).strip()
     if not flaw_label and isinstance(request.get("request"), dict):

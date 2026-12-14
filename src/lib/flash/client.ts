@@ -233,7 +233,7 @@ export async function retrieveCitedDrill(
     "rag",
     endpointUrl("rag"),
     // `auth` is the shared secret the load-balanced RAG worker checks (server-only
-    // env, never exposed to the browser). Empty when unset -> worker fails open.
+    // env, never exposed to the browser). Deployed workers fail closed when unset.
     {
       flaw_label: flaw.id,
       auth: process.env.FLASH_SHARED_SECRET ?? "",
@@ -256,7 +256,11 @@ export async function rankClipsOnFlash(
   const raw = await postJson(
     "rank",
     endpointUrl("rank"),
-    { clips, attach_drills: false },
+    {
+      clips,
+      attach_drills: false,
+      auth: process.env.FLASH_SHARED_SECRET ?? "",
+    },
     600_000,
   );
   return RankReportSchema.parse(raw?.output ?? raw);
