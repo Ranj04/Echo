@@ -32,9 +32,10 @@ from runpod_flash import CudaVersion, Endpoint, GpuType, NetworkVolume
         GpuType.NVIDIA_L4,
         GpuType.NVIDIA_RTX_A5000,
     ],
-    # Phase 1: min 1 warm worker + FlashBoot snapshot restore eliminates cold start on
-    # the hot path; burst workers up to 5 scale down after idle_timeout (seconds).
-    workers=(1, 5),
+    # Scale to zero when idle so no GPU worker bills between requests (the first
+    # request after idle pays a cold start; FlashBoot snapshot restore shortens it).
+    # Burst workers up to 5 scale down after idle_timeout (seconds).
+    workers=(0, 5),
     flashboot=True,
     idle_timeout=120,
     min_cuda_version=CudaVersion.V13_0,
@@ -135,7 +136,7 @@ async def pose(clip: dict) -> dict:
     # Only the function body ships (skill gotcha #1), so the module namespace created
     # inside the body is where we cache — `globals()` persists across warm invocations
     # on a live worker. First (cold) request builds it; warm requests reuse, so
-    # model_load_ms ~= 0 on the hot path — the payoff of the min-1 warm worker.
+    # model_load_ms ~= 0 while the worker stays warm.
     _t0 = time.time()
     model = globals().get("_ECHO_POSE_MODEL")
     if model is None:

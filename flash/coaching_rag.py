@@ -33,10 +33,11 @@ rag = Endpoint(
     name="echo-coaching-rag",
     cpu=CpuInstanceType.CPU5C_2_4,
     datacenter=DataCenter.EU_RO_1,
-    # Phase 1 (infra, latency-first): min 1 warm worker + FlashBoot => no cold start on
-    # this real-time RAG path. It stays load-balanced (Endpoint.post routes share one
-    # warm pool, bypassing the queue); the 2nd worker scales down after idle_timeout.
-    workers=(1, 2),
+    # Scale to zero when idle so no CPU worker bills between requests; FlashBoot
+    # shortens the cold start on the first request. It stays load-balanced
+    # (Endpoint.post routes share one pool, bypassing the queue); workers scale
+    # down after idle_timeout.
+    workers=(0, 2),
     flashboot=True,
     idle_timeout=120,
     max_concurrency=4,
