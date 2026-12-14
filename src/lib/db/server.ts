@@ -1,5 +1,7 @@
 "use server";
 
+import { z } from "zod";
+
 import {
   AnalysisResultSchema,
   CoachingResultSchema,
@@ -9,7 +11,11 @@ import {
 import type { CoachedReport } from "@/lib/sample-report";
 import { getServerSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
 
-import { checkRateLimit, uploadArtifact } from "./supabase-admin";
+import {
+  checkRateLimit,
+  signedUrlForKey,
+  uploadArtifact,
+} from "./supabase-admin";
 
 import {
   EchoSessionSchema,
@@ -19,11 +25,16 @@ import {
   type RunArtifacts,
 } from "./types";
 
-type ComputeMeta = {
-  provider: "flash-gpu" | "browser-fallback";
-  gpuMs?: number;
-  modelLoadMs?: number;
-};
+const MAX_SAVED_CLIP_BYTES = 50 * 1024 * 1024;
+
+const ComputeMetaSchema = z
+  .object({
+    provider: z.enum(["flash-gpu", "browser-fallback"]),
+    gpuMs: z.number().finite().nonnegative().optional(),
+    modelLoadMs: z.number().finite().nonnegative().optional(),
+  })
+  .strict();
+type ComputeMeta = z.infer<typeof ComputeMetaSchema>;
 
 /** Uploads clip/keypoints/report to Supabase Storage (service-role). */
 async function uploadRunArtifactsServer(
@@ -98,10 +109,18 @@ export async function saveCompleteSessionAction(
   const coaching = CoachingResultSchema.parse(
     JSON.parse(String(formData.get("coaching") ?? "{}")),
   );
-  const compute = JSON.parse(String(formData.get("compute") ?? "{}")) as ComputeMeta;
+  const compute = ComputeMetaSchema.parse(
+    JSON.parse(String(formData.get("compute") ?? "{}")),
+  );
   const clipEntry = formData.get("clip");
   const clip =
     clipEntry instanceof Blob && clipEntry.size > 0 ? clipEntry : null;
+  if (clip && !clip.type.startsWith("video/")) {
+    throw new Error("INVALID_CLIP_TYPE");
+  }
+  if (clip && clip.size > MAX_SAVED_CLIP_BYTES) {
+    throw new Error("CLIP_TOO_LARGE");
+  }
 
   const supabase = await getServerSupabase();
   const { data: authData, error: authError } =
@@ -111,6 +130,10 @@ export async function saveCompleteSessionAction(
   }
   if (authError) {
     throw new Error(authError.message);
+  }
+  // Check before any storage upload so rejected saves cannot consume storage.
+  if (!(await checkRateLimit(`save:${authData.user.id}`, 30, 60))) {
+    throw new Error("RATE_LIMITED");
   }
 
   let artifacts: RunArtifacts | undefined;
@@ -127,7 +150,43 @@ export async function saveCompleteSessionAction(
     artifacts = undefined;
   }
 
-  return saveSessionAction(analysis, coaching, artifacts);
+  return insertSession(
+    supabase,
+    authData.user.id,
+    analysis,
+    coaching,
+    artifacts,
+  );
+}
+
+async function freshSignedUrl(key: string | null | undefined) {
+  if (!key) return null;
+  try {
+    return await signedUrlForKey(key);
+  } catch {
+    return null;
+  }
+}
+
+async function refreshArtifactUrls(session: EchoSession): Promise<EchoSession> {
+  const [clipUrl, keypointsUrl, reportUrl] = await Promise.all([
+    session.clip_key
+      ? freshSignedUrl(session.clip_key)
+      : Promise.resolve(session.clip_url ?? null),
+    session.keypoints_key
+      ? freshSignedUrl(session.keypoints_key)
+      : Promise.resolve(session.keypoints_url ?? null),
+    session.report_key
+      ? freshSignedUrl(session.report_key)
+      : Promise.resolve(session.report_url ?? null),
+  ]);
+
+  return EchoSessionSchema.parse({
+    ...session,
+    clip_url: clipUrl,
+    keypoints_url: keypointsUrl,
+    report_url: reportUrl,
+  });
 }
 
 /**
@@ -166,8 +225,9 @@ export async function loadSessionsAction(): Promise<{
       return { sessions: [], mode: "supabase", userEmail: authData.user.email };
     }
 
+    const sessions = EchoSessionSchema.array().parse(data ?? []);
     return {
-      sessions: EchoSessionSchema.array().parse(data ?? []),
+      sessions: await Promise.all(sessions.map(refreshArtifactUrls)),
       mode: "supabase",
       userEmail: authData.user.email,
     };
@@ -209,9 +269,25 @@ export async function saveSessionAction(
     ? RunArtifactsSchema.parse(artifactInput)
     : undefined;
 
+  return insertSession(
+    supabase,
+    authData.user.id,
+    analysis,
+    coaching,
+    artifacts,
+  );
+}
+
+async function insertSession(
+  supabase: Awaited<ReturnType<typeof getServerSupabase>>,
+  userId: string,
+  analysis: AnalysisResult,
+  coaching: CoachingResult,
+  artifacts?: RunArtifacts,
+): Promise<EchoSession> {
   const session = EchoSessionSchema.parse({
     id: crypto.randomUUID(),
-    user_id: authData.user.id,
+    user_id: userId,
     score: analysis.score,
     top_flaw_id: analysis.topFlaw.id,
     top_flaw_label: analysis.topFlaw.label,
