@@ -92,10 +92,11 @@ export async function POST(request: Request) {
 async function handle(request: Request, requestId: string): Promise<Response> {
   const startedAt = Date.now();
   const clientIp = clientIpFromHeaders(request.headers);
-  const [clientAllowed, globalAllowed] = await Promise.all([
-    checkRateLimit(`analyze:ip:${clientIp}`, 10, 60),
-    checkRateLimit("analyze:global", 120, 60),
-  ]);
+  // Per-IP first, so a client that is already over its own limit can't keep
+  // draining the shared global bucket and lock everyone else out.
+  const clientAllowed = await checkRateLimit(`analyze:ip:${clientIp}`, 10, 60);
+  const globalAllowed =
+    clientAllowed && (await checkRateLimit("analyze:global", 120, 60));
   if (!clientAllowed || !globalAllowed) {
     log("warn", "analyze.rate_limited", {
       clientIp,
