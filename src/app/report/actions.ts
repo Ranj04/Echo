@@ -12,7 +12,13 @@ import { hasFlashRank, rankClipsOnFlash } from "@/lib/flash/client";
 import { checkRateLimit } from "@/lib/db/supabase-admin";
 import { captureError, log, withRequestContext } from "@/lib/obs";
 import { randomUUID } from "node:crypto";
+import { headers } from "next/headers";
 import type { CoachedRep, CoachedReport, RankReport } from "@/lib/sample-report";
+import { clientIpFromHeaders } from "@/lib/http/client-ip";
+import {
+  BuildReportOptionsSchema,
+  RankReportSchema,
+} from "@/lib/report/rank-report";
 
 const FLAW_LABELS: Record<string, string> = {
   elbow_flare: "Elbow flaring out at release",
@@ -59,15 +65,30 @@ export async function buildReport(
   report: RankReport,
   options?: { liveCoaching?: boolean },
 ): Promise<CoachedReport> {
-  const liveCoaching = options?.liveCoaching ?? false;
+  // Reject reports over 10 reps instead of silently producing a partial report.
+  const validatedReport = RankReportSchema.parse(report);
+  const { liveCoaching } = BuildReportOptionsSchema.parse(options ?? {});
+  let useLiveCoaching = liveCoaching;
+
+  if (liveCoaching) {
+    const clientIp = clientIpFromHeaders(await headers());
+    useLiveCoaching = await checkRateLimit(
+      `report:live-coaching:${clientIp}`,
+      5,
+      60,
+    );
+    if (!useLiveCoaching) {
+      log("warn", "report.coaching_rate_limited", { clientIp });
+    }
+  }
 
   const reps: CoachedRep[] = await Promise.all(
-    report.reps.map(async (rep): Promise<CoachedRep> => {
+    validatedReport.reps.map(async (rep): Promise<CoachedRep> => {
       if (rep.flaw_label === "none" || rep.flaw_label === "error") {
         return { ...rep };
       }
 
-      if (!liveCoaching) {
+      if (!useLiveCoaching) {
         try {
           return { ...rep, coaching: curatedCoaching(rep.flaw_label) };
         } catch {
@@ -94,7 +115,12 @@ export async function buildReport(
   );
   // Pass `timeline` through unchanged so B's fan-out replay (Phase 4) has the
   // real per-clip timing; coaching enrichment only touches `reps`.
-  return { reps, worst: report.worst, cost: report.cost, timeline: report.timeline };
+  return {
+    reps,
+    worst: validatedReport.worst,
+    cost: validatedReport.cost,
+    timeline: validatedReport.timeline,
+  };
 }
 
 /**
