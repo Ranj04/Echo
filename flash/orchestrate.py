@@ -29,7 +29,14 @@ POSE_ROUTE = "/flash/pose_endpoint/runsync"
 
 
 def _worker_environment() -> dict[str, str]:
-    return {"FLASH_SHARED_SECRET": os.environ.get("FLASH_SHARED_SECRET", "")}
+    env = {"FLASH_SHARED_SECRET": os.environ.get("FLASH_SHARED_SECRET", "")}
+    # Where the deployed /rank sends pose jobs (see pose_url.py). Only forwarded
+    # when set in the deploying shell, so an unset name never blanks a worker var.
+    for name in ("RUNPOD_POSE_ENDPOINT_URL", "FLASH_BASE", "RUNPOD_API_KEY"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            env[name] = value
+    return env
 
 
 def _post_json(url: str, payload: dict, timeout: int = 600) -> dict:
@@ -261,22 +268,21 @@ try:
             flash_dir = os.getcwd()
         if flash_dir not in sys.path:
             sys.path.insert(0, flash_dir)
+        from pose_url import pose_headers, resolve_pose_url  # noqa: WPS433
         from scoring import reference_metrics, score_rep  # noqa: WPS433
-
-        POSE_ROUTE = "/flash/pose_endpoint/runsync"
 
         def _post_json(url: str, payload: dict, timeout: int = 600) -> dict:
             req = urllib.request.Request(
                 url, data=json.dumps(payload).encode(),
-                headers={"Content-Type": "application/json"},
+                headers=pose_headers(url, os.environ),
             )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read())
 
-        def _http_pose_call_factory(base_url: str):
+        def _http_pose_call_factory(pose_url: str):
             async def call(clip: dict) -> dict:
                 raw = await asyncio.to_thread(
-                    _post_json, f"{base_url}{POSE_ROUTE}", {"input": {"clip": clip}}
+                    _post_json, pose_url, {"input": {"clip": clip}}
                 )
                 return raw.get("output", raw)
             return call
@@ -348,8 +354,10 @@ try:
         if not clips:
             raise ValueError("clips array is required")
 
-        base = os.environ.get("FLASH_BASE", "http://127.0.0.1:8888").rstrip("/")
-        report = await _rank(clips, _http_pose_call_factory(base))
+        pose_url = resolve_pose_url(os.environ)
+        if pose_url is None:
+            return {"error": "POSE_URL_NOT_CONFIGURED", "status": 500}
+        report = await _rank(clips, _http_pose_call_factory(pose_url))
 
         if request.get("attach_drills", True):
             _MOCK_DRILLS = {

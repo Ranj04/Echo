@@ -99,7 +99,7 @@ Create a private Storage bucket named `echo-runs` for clip/keypoint uploads.
 ## Deploy
 
 - **Frontend:** Vercel (`echo-form-coach.vercel.app`). Set all env vars above; `RUNPOD_FLASH_BASE_URL` must point at deployed Flash endpoints in production.
-- **Compute:** `flash deploy` from the repo root ships GPU/CPU workers to RunPod. Export the worker env vars (Supabase, OpenRouter, Bright Data, `FLASH_SHARED_SECRET`) in the shell first: the endpoints read them at deploy time. The pose and RAG workers scale to zero when idle, so the first request after a quiet spell waits for a cold start.
+- **Compute:** `flash deploy` from the repo root ships GPU/CPU workers to RunPod. Export the worker env vars (Supabase, OpenRouter, Bright Data, `FLASH_SHARED_SECRET`) in the shell first: the endpoints read them at deploy time. The `/rank` orchestrator also needs the deployed pose endpoint: export `RUNPOD_POSE_ENDPOINT_URL` (or `FLASH_BASE`, a Flash base URL) and `RUNPOD_API_KEY`, which it sends to non-local pose URLs. Without them it uses `flash dev` at `http://127.0.0.1:8888` locally and returns `POSE_URL_NOT_CONFIGURED` on RunPod. The pose and RAG workers scale to zero when idle, so the first request after a quiet spell waits for a cold start.
 
 ## What's honest about this
 

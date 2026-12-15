@@ -10,7 +10,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx --test tests/*.test.ts* && npm run verify",
+    "test": "tsx --test tests/*.test.ts* && npm run test:flash && npm run verify",
+    "test:flash": "python3 -m unittest discover -s tests/flash",
     "skills:link": "mkdir -p .agents && ln -sfn ../skills .agents/skills",
     "postinstall": "npm run skills:link",
     "verify": "tsx src/lib/__verify__/checkAnalysis.ts && tsx src/lib/__verify__/checkEcho.ts"
